@@ -71,9 +71,9 @@ input[type=search]{-webkit-appearance:none;appearance:none}
   <section id="formScreen" class="hide">
     <p class="who">Sending as <b id="who"></b></p>
 
-    <label>Receipt photo</label>
-    <button class="btn alt" type="button" id="upBtn">📷 Add receipt photo</button>
-    <input id="up" type="file" accept="image/*" class="hide">
+    <label>Receipt photo or PDF</label>
+    <button class="btn alt" type="button" id="upBtn">📷 Add receipt photo or PDF</button>
+    <input id="up" type="file" accept="image/*,application/pdf,.pdf" class="hide">
     <img id="preview" class="hide" alt="Receipt preview">
     <p id="size" class="hint"></p>
 
@@ -113,7 +113,11 @@ var MAX_BYTES = 950 * 1024;      // stay safely under 1 MB
 var $ = function (id) { return document.getElementById(id); };
 var pin = localStorage.getItem('receiptCode') || '';
 var myName = localStorage.getItem('receiptName') || '';
-var photo = null;                // shrunk JPEG Blob
+var MAX_PDF_BYTES = 10 * 1024 * 1024;
+var AI_BYTES = 350 * 1024;       // small copy the Worker's AI reads (keeps the Worker fast)
+var photo = null;                // what gets attached in Xero: shrunk JPEG, or the original PDF
+var photoName = 'receipt.jpg';
+var aiImage = null;              // small JPEG for the AI reader (photo, or page 1 of the PDF)
 var submissionId = null;         // reused on retries so Xero never makes a duplicate bill
 
 function show(id) { ['pinScreen', 'formScreen'].forEach(function (s) { $(s).classList.toggle('hide', s !== id); }); $('logout').classList.toggle('hide', id !== 'formScreen'); }
@@ -239,16 +243,17 @@ function viaImg(file) {
 }
 function toBlob(canvas, q) { return new Promise(function (res) { canvas.toBlob(res, 'image/jpeg', q); }); }
 
-// Shrink until it fits under 1 MB: first lower quality, then smaller size.
-function shrink(img) {
-  var w0 = img.width, h0 = img.height, maxSide = 2000, q = 0.82;
+// Shrink until it fits under maxBytes: first lower quality, then smaller size.
+function shrink(img, maxBytes, maxSide) {
+  var w0 = img.width, h0 = img.height, q = 0.82;
+  maxBytes = maxBytes || MAX_BYTES; maxSide = maxSide || 2000;
   function attempt() {
     var s = Math.min(1, maxSide / Math.max(w0, h0));
     var c = document.createElement('canvas'); c.width = Math.round(w0 * s); c.height = Math.round(h0 * s);
     var ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0, c.width, c.height);
     return toBlob(c, q).then(function (b) {
       if (!b) throw new Error("Couldn't process that photo.");
-      if (b.size <= MAX_BYTES) return b;
+      if (b.size <= maxBytes) return b;
       if (q > 0.55) q -= 0.12; else { maxSide = Math.round(maxSide * 0.8); q = 0.75; }
       if (maxSide < 500) throw new Error("Couldn't get that photo under 1 MB.");
       return attempt();
@@ -257,14 +262,62 @@ function shrink(img) {
   return attempt();
 }
 
+// ---------- PDF: attach the original, render page 1 for the preview and the AI ----------
+var pdfjs = null;
+function loadPdfJs() {
+  if (pdfjs) return Promise.resolve(pdfjs);
+  return import('./vendor/pdfjs/pdf.min.mjs').then(function (m) {
+    m.GlobalWorkerOptions.workerSrc = new URL('vendor/pdfjs/pdf.worker.min.mjs', location.href).href;
+    return (pdfjs = m);
+  });
+}
+function renderPdfPage1(file) {
+  return Promise.all([loadPdfJs(), file.arrayBuffer()]).then(function (r) {
+    return r[0].getDocument({data: new Uint8Array(r[1])}).promise;
+  }).then(function (doc) { return doc.getPage(1); }).then(function (page) {
+    var v1 = page.getViewport({scale: 1});
+    var scale = Math.min(3, 1600 / Math.max(v1.width, v1.height));
+    var vp = page.getViewport({scale: scale});
+    var c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    var ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    return page.render({canvasContext: ctx, canvas: c, viewport: vp}).promise.then(function () { return c; });
+  });
+}
+function isPdf(f) { return f.type === 'application/pdf' || /\.pdf$/i.test(f.name || ''); }
+
+function showReady(previewBlob, label) {
+  submissionId = uuid();
+  if (previewBlob) { $('preview').src = URL.createObjectURL(previewBlob); $('preview').classList.remove('hide'); }
+  else $('preview').classList.add('hide');
+  $('size').textContent = label;
+  $('upBtn').textContent = 'Change photo or PDF';
+  say('msg', ''); ready();
+}
+
 function takePhoto(file) {
-  say('msg', 'Preparing photo…', 'busy'); photo = null; ready();
-  loadImage(file).then(shrink).then(function (b) {
-    photo = b; submissionId = uuid();
-    $('preview').src = URL.createObjectURL(b); $('preview').classList.remove('hide');
-    $('size').textContent = 'Photo ready (' + Math.round(b.size / 1024) + ' KB)';
-    $('upBtn').textContent = 'Change photo';
-    say('msg', ''); ready();
+  photo = null; aiImage = null; ready();
+  if (isPdf(file)) {
+    if (file.size > MAX_PDF_BYTES) return say('msg', 'That PDF is too big (over 10 MB). Send a photo of it instead.', 'bad');
+    say('msg', 'Opening PDF…', 'busy');
+    var pdfBlob = file.slice(0, file.size, 'application/pdf');
+    renderPdfPage1(file).then(function (canvas) { return shrink(canvas, AI_BYTES, 1600); }).then(function (small) {
+      photo = pdfBlob; photoName = (file.name || 'receipt.pdf').replace(/[^\w.\-]+/g, '-'); aiImage = small;
+      showReady(small, 'PDF ready (' + Math.round(file.size / 1024) + ' KB)');
+    }).catch(function (e) {
+      // Can't draw it (e.g. password-protected): still send the PDF, just no preview or auto-reading.
+      console.warn('PDF render failed', e);
+      if (e && e.name === 'InvalidPDFException') return say('msg', "That file isn't a proper PDF. Try a photo of it instead.", 'bad');
+      photo = pdfBlob; photoName = (file.name || 'receipt.pdf').replace(/[^\w.\-]+/g, '-'); aiImage = null;
+      showReady(null, 'PDF ready (' + Math.round(file.size / 1024) + ' KB) – no preview, the office will type the amount');
+    });
+    return;
+  }
+  say('msg', 'Preparing photo…', 'busy');
+  loadImage(file).then(function (img) {
+    return shrink(img).then(function (big) { return shrink(img, AI_BYTES, 1600).then(function (small) { return [big, small]; }); });
+  }).then(function (b) {
+    photo = b[0]; photoName = 'receipt.jpg'; aiImage = b[1];
+    showReady(b[0], 'Photo ready (' + Math.round(b[0].size / 1024) + ' KB)');
   }).catch(function (e) { say('msg', e.message, 'bad'); });
 }
 
@@ -290,12 +343,13 @@ $('reimNo').onclick = function () { setReimburse('no'); };
 function ready() { $('send').disabled = !(photo && reimburse && (related === 'no' || (related === 'yes' && $('job').value))); }
 
 $('send').onclick = function () {
-  if (!photo) return say('msg', 'Take or upload a photo first.', 'bad');
+  if (!photo) return say('msg', 'Add a receipt photo or PDF first.', 'bad');
   if (!reimburse) return say('msg', 'Is it a reimbursement? Tap Yes or No.', 'bad');
   if (!related) return say('msg', 'Is it a job purchase? Tap Yes or No.', 'bad');
   if (related === 'yes' && !$('job').value) return say('msg', 'Pick a job from the list first.', 'bad');
   var fd = new FormData();
-  fd.append('photo', photo, 'receipt.jpg');
+  fd.append('photo', photo, photoName);
+  if (aiImage) fd.append('aiImage', aiImage, 'read.jpg');
   fd.append('reimburse', reimburse);
   fd.append('jobRelated', related);
   fd.append('job', related === 'yes' ? $('job').value : '');
@@ -305,7 +359,7 @@ $('send').onclick = function () {
   api('/receipt', {method: 'POST', body: fd}).then(function (d) {
     var bits = [d.supplier, d.total != null ? '$' + Number(d.total).toFixed(2) : '', d.job, d.reimburse === 'yes' ? 'reimbursement' : ''].filter(Boolean);
     say('msg', 'Sent ✓  (' + bits.join(', ') + ')', 'ok');
-    photo = null; submissionId = null; setRelated(''); setReimburse(''); $('upBtn').textContent = '📷 Add receipt photo'; $('preview').classList.add('hide'); $('size').textContent = '';
+    photo = null; aiImage = null; submissionId = null; setRelated(''); setReimburse(''); $('upBtn').textContent = '📷 Add receipt photo or PDF'; $('preview').classList.add('hide'); $('size').textContent = '';
     if (navigator.vibrate) navigator.vibrate(80);
   }).catch(function (e) {
     if (e.status === 401) { localStorage.removeItem('receiptCode'); pin = ''; $('pin').value = ''; $('name').value = myName; show('pinScreen'); say('pinMsg', 'The crew code has changed. Ask the office for the new one.', 'bad'); return; }

@@ -34,7 +34,9 @@ const XERO_API = "https://api.xero.com/api.xro/2.0";
 
 const DEFAULT_SCOPES =
   "openid offline_access accounting.invoices accounting.attachments accounting.settings.read accounting.contacts";
-const MAX_PHOTO_BYTES = 1_200_000; // frontend shrinks to < 1 MB; a little slack
+const MAX_PHOTO_BYTES = 1_200_000; // frontend shrinks photos to < 1 MB; a little slack
+const MAX_PDF_BYTES = 10 * 1024 * 1024; // PDFs are attached as they are
+const MAX_AI_IMAGE_BYTES = 600_000; // small copy the phone makes for the AI reader
 const MAX_FAILS = 8; // wrong codes per IP before a 15 minute lock-out
 const LOCK_SECONDS = 15 * 60;
 const DEFAULT_AI_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct"; // vision model
@@ -289,9 +291,18 @@ async function receipt(request, env) {
   const note = String(form.get("note") || "").trim().slice(0, 300);
   const submissionId = String(form.get("submissionId") || "");
 
-  if (!photo || typeof photo === "string" || photo.size === 0) throw new HttpError(400, "No photo attached.");
-  if (photo.size > MAX_PHOTO_BYTES) throw new HttpError(413, "Photo is too big (over 1 MB).");
-  if (!/^image\/(jpeg|png|webp)$/.test(photo.type)) throw new HttpError(415, "Photo must be a JPEG, PNG or WebP.");
+  if (!photo || typeof photo === "string" || photo.size === 0) throw new HttpError(400, "No photo or PDF attached.");
+  const isPdf = photo.type === "application/pdf";
+  if (!isPdf && !/^image\/(jpeg|png|webp)$/.test(photo.type)) throw new HttpError(415, "Send a photo (JPEG, PNG, WebP) or a PDF.");
+  if (isPdf && photo.size > MAX_PDF_BYTES) throw new HttpError(413, "PDF is too big (over 10 MB).");
+  if (!isPdf && photo.size > MAX_PHOTO_BYTES) throw new HttpError(413, "Photo is too big (over 1 MB).");
+  if (isPdf && !(await isRealPdf(photo))) throw new HttpError(415, "That file isn't a real PDF.");
+
+  // Optional small JPEG the phone made for the AI (a photo, or page 1 of a PDF).
+  let aiImage = form.get("aiImage");
+  if (!aiImage || typeof aiImage === "string" || aiImage.type !== "image/jpeg" || aiImage.size > MAX_AI_IMAGE_BYTES) {
+    aiImage = null;
+  }
   if (!/^[0-9a-f-]{36}$/i.test(submissionId)) throw new HttpError(400, "Missing submission id. Reload the app.");
 
   // Only accept a job that is really in Xero's Job Ref list.
@@ -307,7 +318,11 @@ async function receipt(request, env) {
   const bytes = await photo.arrayBuffer();
 
   // Read the receipt with Workers AI. Any problem -> null, and we fall back to a $0 bill.
-  const read = await readReceipt(env, bytes, photo.type, today);
+  const read = aiImage
+    ? await readReceipt(env, await aiImage.arrayBuffer(), "image/jpeg", today)
+    : isPdf
+      ? null // can't show a PDF to the AI without the phone's page image
+      : await readReceipt(env, bytes, photo.type, today);
 
   // Who the bill is from:
   //  - reimbursement: the worker (we owe them)
@@ -357,7 +372,7 @@ async function receipt(request, env) {
   const inv = created?.Invoices?.[0];
   if (!inv?.InvoiceID || inv.Status !== "DRAFT") throw new HttpError(502, "Xero didn't create the draft bill.");
 
-  const ext = photo.type === "image/png" ? "png" : photo.type === "image/webp" ? "webp" : "jpg";
+  const ext = isPdf ? "pdf" : photo.type === "image/png" ? "png" : photo.type === "image/webp" ? "webp" : "jpg";
   const safeWorker = worker.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "worker";
   const fileName = `receipt-${today}-${safeWorker}-${submissionId.slice(0, 8)}.${ext}`;
   try {
@@ -471,6 +486,11 @@ function cleanRead(r, today) {
 
   if (!supplier && total == null) return null; // nothing useful read
   return { supplier: supplier || null, date, total, gst, number: number || null };
+}
+
+async function isRealPdf(file) {
+  const head = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
+  return new TextDecoder().decode(head).includes("%PDF-");
 }
 
 function toBase64(buf) {

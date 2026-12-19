@@ -10,6 +10,8 @@ Here's how the app works:
   with $0, one line ("Receipt — submitted by Name") and the photo attached. If the worker
   says it's a job purchase, the Job Ref is set; if not (e.g. fuel), the line says
   "(not job related)" and no Job Ref is set.
+  **Photos or PDFs:** workers can send a photo (shrunk to under 1 MB) or a PDF up to 10 MB
+  (attached as is; the phone makes an image of page 1 for the receipt reader).
   **Receipt reading:** the Worker uses Cloudflare's AI to read the supplier, date, total, GST
   and receipt number off the photo, and fills them into the draft bill. The supplier becomes
   the bill's contact (an existing Xero contact if one matches, otherwise a new one). If a
