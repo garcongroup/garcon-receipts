@@ -6,5 +6,5 @@ A phone app for the crew to send receipt photos into Xero as **draft bills**, ta
 - Backend: Cloudflare Worker `garcon-receipts` (`worker/worker.js`)
 - Setup steps: [worker/SETUP.md](worker/SETUP.md)
 
-The app holds no secrets. Xero keys and worker PINs live only in Cloudflare.
+The app holds no secrets. Xero keys and the crew code live only in Cloudflare.
 The Worker can only create DRAFT bills and attach photos. It never approves or pays anything.

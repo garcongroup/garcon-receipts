@@ -5,13 +5,14 @@
  *   GET  /connect?key=ADMIN_KEY  one-time: owner logs in to Xero
  *   GET  /callback               Xero redirects here after login
  *   GET  /status?key=ADMIN_KEY   shows whether Xero is connected
- *   GET  /jobs                   (X-Pin header) -> { worker, jobs: [...] }
- *   POST /receipt                (X-Pin header, multipart form) -> { ok, bill }
+ *   GET  /jobs                   (X-Crew-Code header) -> { jobs: [...] }
+ *   POST /receipt                (X-Crew-Code header, multipart form with
+ *                                 photo, job, name, submissionId) -> { ok, bill }
  *
  * Bindings (set in Cloudflare):
  *   KV namespace  RECEIPTS_KV
  *   Secrets       XERO_CLIENT_ID, XERO_CLIENT_SECRET, ADMIN_KEY,
- *                 WORKER_PINS   e.g. {"482913":"Dave Smith","771204":"Tom Lee"}
+ *                 CREW_CODE     one code the whole crew uses, e.g. a 6+ digit number
  *   Variables     ALLOWED_ORIGIN  e.g. https://garcongroup.github.io
  *                 (optional) XERO_SCOPES, CONTACT_NAME, TRACKING_NAME
  *   Cron trigger  e.g. "0 18 * * *" keeps the Xero login alive when nobody
@@ -30,7 +31,7 @@ const XERO_API = "https://api.xero.com/api.xro/2.0";
 const DEFAULT_SCOPES =
   "openid offline_access accounting.invoices accounting.attachments accounting.settings.read accounting.contacts";
 const MAX_PHOTO_BYTES = 1_200_000; // frontend shrinks to < 1 MB; a little slack
-const MAX_FAILS = 8; // wrong PINs per IP before a 15 minute lock-out
+const MAX_FAILS = 8; // wrong codes per IP before a 15 minute lock-out
 const LOCK_SECONDS = 15 * 60;
 
 export default {
@@ -213,29 +214,31 @@ function xeroMessage(d) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Worker PINs                                                         */
+/* Crew code (one code for everyone) and worker name                   */
 /* ------------------------------------------------------------------ */
 
-async function checkPin(request, env) {
+async function checkCode(request, env) {
   const ip = request.headers.get("CF-Connecting-IP") || "unknown";
   const failKey = `fails:${ip}`;
   const fails = Number((await env.RECEIPTS_KV.get(failKey)) || 0);
-  if (fails >= MAX_FAILS) throw new HttpError(429, "Too many wrong PINs. Wait 15 minutes and try again.");
+  if (fails >= MAX_FAILS) throw new HttpError(429, "Too many wrong codes. Wait 15 minutes and try again.");
 
-  const pin = (request.headers.get("X-Pin") || "").trim();
-  let pins = {};
-  try {
-    pins = JSON.parse(env.WORKER_PINS || "{}");
-  } catch {
-    throw new HttpError(500, "Worker PIN list is broken. Ask the office to fix WORKER_PINS.");
-  }
-  let name = null;
-  for (const [p, n] of Object.entries(pins)) if (safeEqual(pin, String(p))) name = n;
-  if (!pin || !name) {
+  if (!env.CREW_CODE) throw new HttpError(500, "Crew code isn't set up yet. Ask the office to add CREW_CODE.");
+  const code = (request.headers.get("X-Crew-Code") || "").trim();
+  if (!code || !safeEqual(code, String(env.CREW_CODE).trim())) {
     await env.RECEIPTS_KV.put(failKey, String(fails + 1), { expirationTtl: LOCK_SECONDS });
-    throw new HttpError(401, "Wrong PIN.");
+    throw new HttpError(401, "Wrong crew code.");
   }
-  return String(name).slice(0, 60);
+}
+
+function cleanName(raw) {
+  const name = String(raw || "")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60);
+  if (name.length < 2) throw new HttpError(400, "Type your name so the office knows who sent it.");
+  return name;
 }
 
 /* ------------------------------------------------------------------ */
@@ -255,13 +258,13 @@ async function jobOptions(env) {
 }
 
 async function jobs(request, env) {
-  const worker = await checkPin(request, env);
+  await checkCode(request, env);
   const { jobs } = await jobOptions(env);
-  return { worker, jobs };
+  return { jobs };
 }
 
 async function receipt(request, env) {
-  const worker = await checkPin(request, env);
+  await checkCode(request, env);
 
   let form;
   try {
@@ -269,6 +272,7 @@ async function receipt(request, env) {
   } catch {
     throw new HttpError(400, "Upload was cut off. Try again.");
   }
+  const worker = cleanName(form.get("name"));
   const photo = form.get("photo");
   const job = String(form.get("job") || "").trim();
   const note = String(form.get("note") || "").trim().slice(0, 300);
@@ -348,7 +352,7 @@ function corsHeaders(request, env) {
   const allowed = (env.ALLOWED_ORIGIN || "").split(",").map((s) => s.trim()).filter(Boolean);
   const h = {
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, X-Pin",
+    "Access-Control-Allow-Headers": "Content-Type, X-Crew-Code",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };
@@ -375,7 +379,7 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
 
-// Constant-time string compare (so PIN/admin key timing doesn't leak).
+// Constant-time string compare (so crew code/admin key timing doesn't leak).
 function safeEqual(a, b) {
   const x = new TextEncoder().encode(String(a));
   const y = new TextEncoder().encode(String(b));

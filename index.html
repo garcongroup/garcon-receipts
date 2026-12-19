@@ -24,7 +24,7 @@ header h1{margin:0;font-size:19px;flex:1}
 header button{background:none;border:1px solid rgba(255,255,255,.4);color:#fff;border-radius:6px;padding:6px 10px;font-size:14px}
 main{max-width:520px;margin:0 auto;padding:16px 16px calc(24px + env(safe-area-inset-bottom))}
 label{display:block;font-weight:700;margin:18px 0 6px}
-input[type=password],input[type=tel],select,textarea{width:100%;font:inherit;font-size:18px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--fg)}
+input[type=password],input[type=text],input[type=tel],select,textarea{width:100%;font:inherit;font-size:18px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--fg)}
 textarea{min-height:70px;resize:vertical}
 .btn{display:block;width:100%;font:inherit;font-size:19px;font-weight:700;padding:16px;border:0;border-radius:10px;background:var(--teal);color:#fff;margin-top:14px;text-align:center;cursor:pointer}
 .btn.alt{background:var(--panel);color:var(--fg);border:2px solid var(--teal)}
@@ -44,16 +44,18 @@ textarea{min-height:70px;resize:vertical}
 <header>
   <img src="logo.png" alt="Garcon Group">
   <h1>Receipts</h1>
-  <button id="logout" class="hide" type="button">Change worker</button>
+  <button id="logout" class="hide" type="button">Change name</button>
 </header>
 
 <main>
-  <!-- Step 1: PIN -->
+  <!-- Step 1: crew code + name (once per phone) -->
   <section id="pinScreen" class="hide">
-    <label for="pin">Your PIN</label>
-    <input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="••••••">
+    <label for="pin">Crew code</label>
+    <input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="30" placeholder="••••••">
+    <label for="name">Your name</label>
+    <input id="name" type="text" autocomplete="name" autocapitalize="words" maxlength="60" placeholder="e.g. Dave Smith">
     <button id="pinBtn" class="btn" type="button">Continue</button>
-    <p class="hint">Your PIN is remembered on this phone.</p>
+    <p class="hint">Both are remembered on this phone.</p>
     <div id="pinMsg"></div>
   </section>
 
@@ -82,7 +84,8 @@ var API = 'https://garcon-receipts.james-557.workers.dev';
 
 var MAX_BYTES = 950 * 1024;      // stay safely under 1 MB
 var $ = function (id) { return document.getElementById(id); };
-var pin = localStorage.getItem('receiptPin') || '';
+var pin = localStorage.getItem('receiptCode') || '';
+var myName = localStorage.getItem('receiptName') || '';
 var photo = null;                // shrunk JPEG Blob
 var submissionId = null;         // reused on retries so Xero never makes a duplicate bill
 
@@ -92,7 +95,7 @@ function uuid() { return crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxx
 
 function api(path, opts) {
   opts = opts || {};
-  opts.headers = Object.assign({'X-Pin': pin}, opts.headers || {});
+  opts.headers = Object.assign({'X-Crew-Code': pin}, opts.headers || {});
   if (!navigator.onLine) return Promise.reject(new Error('No internet connection. Get some signal and press Send again.'));
   var ctl = new AbortController(); var t = setTimeout(function () { ctl.abort(); }, 60000);
   opts.signal = ctl.signal;
@@ -106,23 +109,29 @@ function api(path, opts) {
   }).finally(function () { clearTimeout(t); });
 }
 
-// ---------- PIN ----------
+// ---------- Crew code + name ----------
 function login() {
   say('pinMsg', 'Checking…', 'busy'); $('pinBtn').disabled = true;
   api('/jobs').then(function (d) {
-    localStorage.setItem('receiptPin', pin);
-    $('who').textContent = d.worker;
+    localStorage.setItem('receiptCode', pin);
+    localStorage.setItem('receiptName', myName);
+    $('who').textContent = myName;
     fillJobs(d.jobs);
     say('pinMsg', ''); show('formScreen');
   }).catch(function (e) {
-    if (e.status === 401) { localStorage.removeItem('receiptPin'); pin = ''; }
-    $('pin').value = pin;
+    if (e.status === 401) { localStorage.removeItem('receiptCode'); pin = ''; }
+    $('pin').value = pin; $('name').value = myName;
     show('pinScreen'); say('pinMsg', e.message, 'bad');
   }).finally(function () { $('pinBtn').disabled = false; });
 }
-$('pinBtn').onclick = function () { pin = $('pin').value.trim(); if (pin) login(); };
-$('pin').onkeydown = function (e) { if (e.key === 'Enter') $('pinBtn').click(); };
-$('logout').onclick = function () { localStorage.removeItem('receiptPin'); pin = ''; $('pin').value = ''; show('pinScreen'); };
+$('pinBtn').onclick = function () {
+  pin = $('pin').value.trim(); myName = $('name').value.replace(/\s+/g, ' ').trim();
+  if (!pin) return say('pinMsg', 'Enter the crew code.', 'bad');
+  if (myName.length < 2) return say('pinMsg', 'Type your name so the office knows who sent it.', 'bad');
+  login();
+};
+$('pin').onkeydown = $('name').onkeydown = function (e) { if (e.key === 'Enter') $('pinBtn').click(); };
+$('logout').onclick = function () { $('pin').value = pin; $('name').value = myName; say('pinMsg', ''); show('pinScreen'); $('name').focus(); };
 
 function fillJobs(jobs) {
   var last = localStorage.getItem('receiptJob');
@@ -190,6 +199,7 @@ $('send').onclick = function () {
   var fd = new FormData();
   fd.append('photo', photo, 'receipt.jpg');
   fd.append('job', $('job').value);
+  fd.append('name', myName);
   fd.append('submissionId', submissionId);
   $('send').disabled = true; say('msg', 'Sending…', 'busy');
   api('/receipt', {method: 'POST', body: fd}).then(function (d) {
@@ -197,14 +207,14 @@ $('send').onclick = function () {
     photo = null; submissionId = null; $('upBtn').textContent = '📷 Add receipt photo'; $('preview').classList.add('hide'); $('size').textContent = '';
     if (navigator.vibrate) navigator.vibrate(80);
   }).catch(function (e) {
-    if (e.status === 401) { localStorage.removeItem('receiptPin'); pin = ''; show('pinScreen'); say('pinMsg', 'Your PIN no longer works. Enter it again or ask the office.', 'bad'); return; }
+    if (e.status === 401) { localStorage.removeItem('receiptCode'); pin = ''; $('pin').value = ''; $('name').value = myName; show('pinScreen'); say('pinMsg', 'The crew code has changed. Ask the office for the new one.', 'bad'); return; }
     say('msg', '✗ Not sent: ' + e.message, 'bad');
   }).finally(ready);
 };
 
 // ---------- Start ----------
 if (API.indexOf('YOUR-SUBDOMAIN') > -1) { show('pinScreen'); say('pinMsg', 'App not set up yet: the Worker address is missing.', 'bad'); }
-else if (pin) { show('formScreen'); $('who').textContent = '…'; login(); }
+else if (pin && myName) { show('formScreen'); $('who').textContent = myName; login(); }
 else show('pinScreen');
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});

@@ -5,7 +5,7 @@ Here's how the app works:
 - **Phone app** (the files at the top of this repo): served by GitHub Pages at
   `https://garcongroup.github.io/garcon-receipts/`
 - **Worker** (`worker/worker.js`): a free Cloudflare Worker that holds the
-  Xero login and the PINs. The phone only ever talks to the Worker.
+  Xero login and the crew code. The phone only ever talks to the Worker.
 - **Xero**: each receipt becomes a **DRAFT** bill from contact *Receipts – to check*,
   with $0, one line ("Receipt — submitted by Name"), the Job Ref set and the photo attached.
   The office types in the amount and account, then approves it in Xero as usual.
@@ -74,18 +74,15 @@ scopes your app's Configuration page shows as allowed. Keep `offline_access` in 
    | `XERO_CLIENT_ID` | Secret | Client id from Xero |
    | `XERO_CLIENT_SECRET` | Secret | Client secret from Xero |
    | `ADMIN_KEY` | Secret | A long random password that only you know, e.g. 30+ letters and numbers. It protects `/connect`. |
-   | `WORKER_PINS` | Secret | One line listing each PIN and the worker's name (see below) |
+   | `CREW_CODE` | Secret | The one code the whole crew types, e.g. a 6-digit number like `482913` (see below) |
    | `ALLOWED_ORIGIN` | Text | `https://garcongroup.github.io` |
 
-   Here's an example of `WORKER_PINS`. Use **6 digits** or more for each PIN, and give
-   every worker their own:
-   ```
-   {"482913":"Dave Smith","771204":"Tom Lee","305566":"Sam Nguyen"}
-   ```
-   - To add a worker, edit this secret, add `,"PIN":"Name"` before the closing `}`, and
-     click Deploy.
-   - To remove a worker, delete their entry. Their phone stops working immediately.
-   - After 8 wrong PINs from one phone or network, that phone or network is locked out
+   About `CREW_CODE`:
+   - Everyone uses the same code. Each worker also types their own name once, and that
+     name goes on the bill ("Receipt — submitted by Dave Smith").
+   - To lock someone out, or if the code gets around, change `CREW_CODE` and click Deploy.
+     Phones with the old code are asked for the new one next time they open the app.
+   - After 8 wrong codes from one phone or network, that phone or network is locked out
      for 15 minutes.
 4. **Keep-alive timer:** go to **Settings → Trigger events → Add → Cron trigger** and set
    it to `17 18 * * *` (once a day). This refreshes the Xero login so it doesn't expire
@@ -112,7 +109,7 @@ after someone disconnects the app inside Xero.
    **main** and **/ (root)**, and click **Save**.
    - GitHub Pages on a **private** repo needs a paid GitHub plan (Team) for the org. On the
      free plan, first make the repo public in **Settings → General → Danger Zone → Change
-     visibility → Public**. Nothing secret is in this repo: the PINs and Xero keys only
+     visibility → Public**. Nothing secret is in this repo: the crew code and Xero keys only
      live in Cloudflare.
 3. About a minute later, the app is live at **https://garcongroup.github.io/garcon-receipts/**.
 
@@ -120,8 +117,8 @@ after someone disconnects the app inside Xero.
 
 - **iPhone:** open the link in **Safari**, tap **Share → Add to Home Screen**.
 - **Android:** open the link in **Chrome**, tap **⋮ → Install app** (or "Add to Home screen").
-- Open the app, enter the worker's PIN once, and it's remembered on that phone.
-  **Change worker** (top right) clears it.
+- Open the app, enter the crew code and your name once, and they're remembered on that
+  phone. **Change name** (top right) lets someone else use the phone.
 
 ## 7. Test it
 
@@ -136,7 +133,8 @@ bill from *Receipts – to check* with the photo attached and the Job Ref filled
 |---|---|
 | "App not set up yet" | Step 5: the `API` line still has `YOUR-SUBDOMAIN`. |
 | "Can't reach the receipts server" | Bad signal, or the `API` address is wrong. If every phone fails, also check `ALLOWED_ORIGIN`. |
-| "Wrong PIN" | That PIN isn't in `WORKER_PINS`, or the line has a typo, e.g. missing quotes. |
+| "Wrong crew code" | The code typed doesn't match `CREW_CODE` in Cloudflare. |
+| "Crew code isn't set up yet" | Add the `CREW_CODE` secret in Cloudflare (step 3.3). |
 | "Xero isn't connected yet" or "Xero login failed" | Do step 4 again. |
 | "Tracking category "Job Ref" not found" | Rename the category in Xero, or add a variable `TRACKING_NAME` with its real name. |
 | "Draft bill was made … but the photo didn't attach" | The bill exists without the photo. Ask the worker to email or text the photo. Don't resend. |
