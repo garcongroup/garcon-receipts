@@ -7,7 +7,8 @@
  *   GET  /status?key=ADMIN_KEY   shows whether Xero is connected
  *   GET  /jobs                   (X-Crew-Code header) -> { jobs: [...] }
  *   POST /receipt                (X-Crew-Code header, multipart form with
- *                                 photo, job, name, submissionId) -> { ok, bill }
+ *                                 photo, jobRelated (yes|no), job, name,
+ *                                 submissionId) -> { ok, bill }
  *
  * Bindings (set in Cloudflare):
  *   KV namespace  RECEIPTS_KV
@@ -274,7 +275,9 @@ async function receipt(request, env) {
   }
   const worker = cleanName(form.get("name"));
   const photo = form.get("photo");
-  const job = String(form.get("job") || "").trim();
+  const jobRelated = String(form.get("jobRelated") || "yes").toLowerCase();
+  if (jobRelated !== "yes" && jobRelated !== "no") throw new HttpError(400, "Say whether it's a job purchase (yes or no).");
+  const job = jobRelated === "yes" ? String(form.get("job") || "").trim() : "";
   const note = String(form.get("note") || "").trim().slice(0, 300);
   const submissionId = String(form.get("submissionId") || "");
 
@@ -284,11 +287,16 @@ async function receipt(request, env) {
   if (!/^[0-9a-f-]{36}$/i.test(submissionId)) throw new HttpError(400, "Missing submission id. Reload the app.");
 
   // Only accept a job that is really in Xero's Job Ref list.
-  const { categoryName, jobs } = await jobOptions(env);
-  if (!jobs.includes(job)) throw new HttpError(400, "That job isn't in Xero's Job Ref list any more. Reload and pick again.");
+  let tracking = [];
+  if (jobRelated === "yes") {
+    const { categoryName, jobs } = await jobOptions(env);
+    if (!job) throw new HttpError(400, "Pick which job it's for.");
+    if (!jobs.includes(job)) throw new HttpError(400, "That job isn't in Xero's Job Ref list any more. Reload and pick again.");
+    tracking = [{ Name: categoryName, Option: job }];
+  }
 
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Sydney" }).format(new Date()); // YYYY-MM-DD
-  const description = `${note || "Receipt"} — submitted by ${worker}`;
+  const description = `${note || "Receipt"}${jobRelated === "no" ? " (not job related)" : ""} — submitted by ${worker}`;
 
   const bill = {
     Type: "ACCPAY",
@@ -302,7 +310,7 @@ async function receipt(request, env) {
         Description: description.slice(0, 4000),
         Quantity: 1,
         UnitAmount: 0, // the office types the real amount when checking the bill
-        Tracking: [{ Name: categoryName, Option: job }],
+        ...(tracking.length ? { Tracking: tracking } : {}),
       },
     ],
   };
@@ -333,7 +341,7 @@ async function receipt(request, env) {
     );
   }
 
-  return { ok: true, bill: inv.InvoiceNumber || inv.InvoiceID, worker, job };
+  return { ok: true, bill: inv.InvoiceNumber || inv.InvoiceID, worker, job: job || "Not job related" };
 }
 
 /* ------------------------------------------------------------------ */

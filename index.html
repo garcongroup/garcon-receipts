@@ -44,6 +44,7 @@ input[type=search]{-webkit-appearance:none;appearance:none}
 .jobs button:last-child{border-bottom:0}
 .jobs button mark{background:color-mix(in srgb,var(--teal) 25%,transparent);color:inherit;border-radius:2px}
 .jobs .none{padding:13px 12px;color:var(--mute)}
+.yn[aria-checked=true]{background:var(--teal);color:#fff}
 #jobSearch.picked{border:2px solid var(--teal);font-weight:700}
 </style>
 </head>
@@ -76,11 +77,20 @@ input[type=search]{-webkit-appearance:none;appearance:none}
     <img id="preview" class="hide" alt="Receipt preview">
     <p id="size" class="hint"></p>
 
-    <label for="jobSearch">What job is it for?</label>
+    <label id="relLabel">Job related purchase?</label>
+    <div class="row" role="radiogroup" aria-labelledby="relLabel">
+      <button class="btn alt yn" type="button" id="relYes" role="radio" aria-checked="false">Yes</button>
+      <button class="btn alt yn" type="button" id="relNo" role="radio" aria-checked="false">No</button>
+    </div>
+    <p class="hint">No = fuel, tools or anything not for one job.</p>
+
+    <div id="jobBox" class="hide">
+    <label for="jobSearch">Which job?</label>
     <input id="jobSearch" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Loading jobs…" role="combobox" aria-controls="jobList" aria-expanded="false">
     <input id="job" type="hidden" value="">
     <div id="jobList" class="jobs hide" role="listbox"></div>
     <p id="jobPicked" class="hint"></p>
+    </div>
 
     <button id="send" class="btn" type="button" disabled>Send</button>
     <div id="msg"></div>
@@ -252,20 +262,32 @@ function takePhoto(file) {
 }
 
 // ---------- Send ----------
-function ready() { $('send').disabled = !(photo && $('job').value); }
+var related = '';   // 'yes' | 'no' – asked fresh for every receipt
+function setRelated(v) {
+  related = v; submissionId = photo ? uuid() : null;
+  $('relYes').setAttribute('aria-checked', v === 'yes'); $('relNo').setAttribute('aria-checked', v === 'no');
+  $('jobBox').classList.toggle('hide', v !== 'yes');
+  if (v === 'yes' && !$('job').value) $('jobSearch').focus();
+  ready();
+}
+$('relYes').onclick = function () { setRelated('yes'); };
+$('relNo').onclick = function () { setRelated('no'); };
+function ready() { $('send').disabled = !(photo && (related === 'no' || (related === 'yes' && $('job').value))); }
 
 $('send').onclick = function () {
   if (!photo) return say('msg', 'Take or upload a photo first.', 'bad');
-  if (!$('job').value) return say('msg', 'Pick a job from the list first.', 'bad');
+  if (!related) return say('msg', 'Is it a job purchase? Tap Yes or No.', 'bad');
+  if (related === 'yes' && !$('job').value) return say('msg', 'Pick a job from the list first.', 'bad');
   var fd = new FormData();
   fd.append('photo', photo, 'receipt.jpg');
-  fd.append('job', $('job').value);
+  fd.append('jobRelated', related);
+  fd.append('job', related === 'yes' ? $('job').value : '');
   fd.append('name', myName);
   fd.append('submissionId', submissionId);
   $('send').disabled = true; say('msg', 'Sending…', 'busy');
   api('/receipt', {method: 'POST', body: fd}).then(function (d) {
     say('msg', 'Sent ✓  (' + d.job + ')', 'ok');
-    photo = null; submissionId = null; $('upBtn').textContent = '📷 Add receipt photo'; $('preview').classList.add('hide'); $('size').textContent = '';
+    photo = null; submissionId = null; setRelated(''); $('upBtn').textContent = '📷 Add receipt photo'; $('preview').classList.add('hide'); $('size').textContent = '';
     if (navigator.vibrate) navigator.vibrate(80);
   }).catch(function (e) {
     if (e.status === 401) { localStorage.removeItem('receiptCode'); pin = ''; $('pin').value = ''; $('name').value = myName; show('pinScreen'); say('pinMsg', 'The crew code has changed. Ask the office for the new one.', 'bad'); return; }

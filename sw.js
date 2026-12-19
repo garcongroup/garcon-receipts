@@ -1,6 +1,6 @@
 // Caches the app screen so it opens instantly and installs as an app.
 // Receipts themselves always go straight to the server (never cached).
-const CACHE = 'receipts-v4';
+const CACHE = 'receipts-v5';
 const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-180.png', 'logo.png'];
 
 self.addEventListener('install', (e) => {
