@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#082B31">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Receipts">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Garcon Receipts</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<style>
+:root{--bg:#f4f6f6;--fg:#101418;--mute:#5b6669;--panel:#fff;--line:#d0d7d9;--teal:#2B7A85;--navy:#082B31;--ok:#1B7F3B;--bad:#C62828}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1a1c;--fg:#e9eef0;--mute:#9fb0b4;--panel:#12262a;--line:#24414a;--ok:#4CAF50;--bad:#EF5350}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.4 Arial,Helvetica,sans-serif}
+header{background:var(--navy);color:#fff;padding:calc(12px + env(safe-area-inset-top)) 16px 12px;display:flex;align-items:center;gap:12px}
+header img{height:30px}
+header h1{margin:0;font-size:19px;flex:1}
+header button{background:none;border:1px solid rgba(255,255,255,.4);color:#fff;border-radius:6px;padding:6px 10px;font-size:14px}
+main{max-width:520px;margin:0 auto;padding:16px 16px calc(24px + env(safe-area-inset-bottom))}
+label{display:block;font-weight:700;margin:18px 0 6px}
+input[type=password],input[type=tel],select,textarea{width:100%;font:inherit;font-size:18px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--fg)}
+textarea{min-height:70px;resize:vertical}
+.btn{display:block;width:100%;font:inherit;font-size:19px;font-weight:700;padding:16px;border:0;border-radius:10px;background:var(--teal);color:#fff;margin-top:14px;text-align:center;cursor:pointer}
+.btn.alt{background:var(--panel);color:var(--fg);border:2px solid var(--teal)}
+.btn:disabled{opacity:.5}
+.row{display:flex;gap:10px}.row .btn{margin-top:0}
+.hide{display:none!important}
+#preview{display:block;width:100%;max-height:300px;object-fit:contain;border-radius:8px;background:var(--panel);border:1px solid var(--line);margin-top:12px}
+.hint{color:var(--mute);font-size:14px;margin:6px 0 0}
+.msg{margin-top:16px;padding:14px;border-radius:8px;font-weight:700;font-size:18px}
+.msg.ok{background:color-mix(in srgb,var(--ok) 15%,transparent);color:var(--ok);border:2px solid var(--ok)}
+.msg.bad{background:color-mix(in srgb,var(--bad) 12%,transparent);color:var(--bad);border:2px solid var(--bad)}
+.msg.busy{color:var(--mute);border:1px dashed var(--line)}
+.who{color:var(--mute);font-size:15px;margin:0}
+</style>
+</head>
+<body>
+<header>
+  <img src="logo.png" alt="Garcon Group">
+  <h1>Receipts</h1>
+  <button id="logout" class="hide" type="button">Change worker</button>
+</header>
+
+<main>
+  <!-- Step 1: PIN -->
+  <section id="pinScreen" class="hide">
+    <label for="pin">Your PIN</label>
+    <input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="••••••">
+    <button id="pinBtn" class="btn" type="button">Continue</button>
+    <p class="hint">Your PIN is remembered on this phone.</p>
+    <div id="pinMsg"></div>
+  </section>
+
+  <!-- Step 2: receipt -->
+  <section id="formScreen" class="hide">
+    <p class="who">Sending as <b id="who"></b></p>
+
+    <label>Receipt photo</label>
+    <button class="btn alt" type="button" id="upBtn">📷 Add receipt photo</button>
+    <input id="up" type="file" accept="image/*" class="hide">
+    <img id="preview" class="hide" alt="Receipt preview">
+    <p id="size" class="hint"></p>
+
+    <label for="job">What job is it for?</label>
+    <select id="job"><option value="">Loading jobs…</option></select>
+
+    <button id="send" class="btn" type="button" disabled>Send</button>
+    <div id="msg"></div>
+  </section>
+</main>
+
+<script>
+// ===== The only setting: your Cloudflare Worker's address (no trailing slash). =====
+var API = 'https://garcon-receipts.james-557.workers.dev';
+// ===================================================================================
+
+var MAX_BYTES = 950 * 1024;      // stay safely under 1 MB
+var $ = function (id) { return document.getElementById(id); };
+var pin = localStorage.getItem('receiptPin') || '';
+var photo = null;                // shrunk JPEG Blob
+var submissionId = null;         // reused on retries so Xero never makes a duplicate bill
+
+function show(id) { ['pinScreen', 'formScreen'].forEach(function (s) { $(s).classList.toggle('hide', s !== id); }); $('logout').classList.toggle('hide', id !== 'formScreen'); }
+function say(el, text, kind) { $(el).innerHTML = text ? '<div class="msg ' + kind + '"></div>' : ''; if (text) $(el).firstChild.textContent = text; }
+function uuid() { return crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) { var r = crypto.getRandomValues(new Uint8Array(1))[0] % 16; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }); }
+
+function api(path, opts) {
+  opts = opts || {};
+  opts.headers = Object.assign({'X-Pin': pin}, opts.headers || {});
+  if (!navigator.onLine) return Promise.reject(new Error('No internet connection. Get some signal and press Send again.'));
+  var ctl = new AbortController(); var t = setTimeout(function () { ctl.abort(); }, 60000);
+  opts.signal = ctl.signal;
+  return fetch(API + path, opts).then(function (r) {
+    return r.json().catch(function () { return {}; }).then(function (body) {
+      if (!r.ok) { var e = new Error(body.error || ('Server error ' + r.status)); e.status = r.status; throw e; }
+      return body;
+    });
+  }, function (err) {
+    throw new Error(err.name === 'AbortError' ? 'Timed out. Check your signal and press Send again.' : "Can't reach the receipts server. Check your signal and try again.");
+  }).finally(function () { clearTimeout(t); });
+}
+
+// ---------- PIN ----------
+function login() {
+  say('pinMsg', 'Checking…', 'busy'); $('pinBtn').disabled = true;
+  api('/jobs').then(function (d) {
+    localStorage.setItem('receiptPin', pin);
+    $('who').textContent = d.worker;
+    fillJobs(d.jobs);
+    say('pinMsg', ''); show('formScreen');
+  }).catch(function (e) {
+    if (e.status === 401) { localStorage.removeItem('receiptPin'); pin = ''; }
+    $('pin').value = pin;
+    show('pinScreen'); say('pinMsg', e.message, 'bad');
+  }).finally(function () { $('pinBtn').disabled = false; });
+}
+$('pinBtn').onclick = function () { pin = $('pin').value.trim(); if (pin) login(); };
+$('pin').onkeydown = function (e) { if (e.key === 'Enter') $('pinBtn').click(); };
+$('logout').onclick = function () { localStorage.removeItem('receiptPin'); pin = ''; $('pin').value = ''; show('pinScreen'); };
+
+function fillJobs(jobs) {
+  var last = localStorage.getItem('receiptJob');
+  var sel = $('job'); sel.innerHTML = '<option value="">— Pick a job —</option>';
+  jobs.forEach(function (j) { var o = document.createElement('option'); o.value = o.textContent = j; if (j === last) o.selected = true; sel.appendChild(o); });
+  ready();
+}
+
+// ---------- Photo ----------
+$('upBtn').onclick = function () { $('up').click(); };
+$('up').onchange = function (e) { var f = e.target.files[0]; e.target.value = ''; if (f) takePhoto(f); };
+
+function loadImage(file) {
+  if (window.createImageBitmap) {
+    return createImageBitmap(file, {imageOrientation: 'from-image'}).catch(function () { return createImageBitmap(file); }).catch(function () { return viaImg(file); });
+  }
+  return viaImg(file);
+}
+function viaImg(file) {
+  return new Promise(function (res, rej) {
+    var img = new Image(), url = URL.createObjectURL(file);
+    img.onload = function () { URL.revokeObjectURL(url); res(img); };
+    img.onerror = function () { URL.revokeObjectURL(url); rej(new Error("Couldn't open that photo. Try taking it again, or use a JPEG.")); };
+    img.src = url;
+  });
+}
+function toBlob(canvas, q) { return new Promise(function (res) { canvas.toBlob(res, 'image/jpeg', q); }); }
+
+// Shrink until it fits under 1 MB: first lower quality, then smaller size.
+function shrink(img) {
+  var w0 = img.width, h0 = img.height, maxSide = 2000, q = 0.82;
+  function attempt() {
+    var s = Math.min(1, maxSide / Math.max(w0, h0));
+    var c = document.createElement('canvas'); c.width = Math.round(w0 * s); c.height = Math.round(h0 * s);
+    var ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0, c.width, c.height);
+    return toBlob(c, q).then(function (b) {
+      if (!b) throw new Error("Couldn't process that photo.");
+      if (b.size <= MAX_BYTES) return b;
+      if (q > 0.55) q -= 0.12; else { maxSide = Math.round(maxSide * 0.8); q = 0.75; }
+      if (maxSide < 500) throw new Error("Couldn't get that photo under 1 MB.");
+      return attempt();
+    });
+  }
+  return attempt();
+}
+
+function takePhoto(file) {
+  say('msg', 'Preparing photo…', 'busy'); photo = null; ready();
+  loadImage(file).then(shrink).then(function (b) {
+    photo = b; submissionId = uuid();
+    $('preview').src = URL.createObjectURL(b); $('preview').classList.remove('hide');
+    $('size').textContent = 'Photo ready (' + Math.round(b.size / 1024) + ' KB)';
+    $('upBtn').textContent = 'Change photo';
+    say('msg', ''); ready();
+  }).catch(function (e) { say('msg', e.message, 'bad'); });
+}
+
+// ---------- Send ----------
+function ready() { $('send').disabled = !(photo && $('job').value); }
+$('job').onchange = function () { localStorage.setItem('receiptJob', $('job').value); submissionId = photo ? uuid() : null; ready(); };
+
+$('send').onclick = function () {
+  if (!photo) return say('msg', 'Take or upload a photo first.', 'bad');
+  if (!$('job').value) return say('msg', 'Pick a job first.', 'bad');
+  var fd = new FormData();
+  fd.append('photo', photo, 'receipt.jpg');
+  fd.append('job', $('job').value);
+  fd.append('submissionId', submissionId);
+  $('send').disabled = true; say('msg', 'Sending…', 'busy');
+  api('/receipt', {method: 'POST', body: fd}).then(function (d) {
+    say('msg', 'Sent ✓  (' + d.job + ')', 'ok');
+    photo = null; submissionId = null; $('upBtn').textContent = '📷 Add receipt photo'; $('preview').classList.add('hide'); $('size').textContent = '';
+    if (navigator.vibrate) navigator.vibrate(80);
+  }).catch(function (e) {
+    if (e.status === 401) { localStorage.removeItem('receiptPin'); pin = ''; show('pinScreen'); say('pinMsg', 'Your PIN no longer works. Enter it again or ask the office.', 'bad'); return; }
+    say('msg', '✗ Not sent: ' + e.message, 'bad');
+  }).finally(ready);
+};
+
+// ---------- Start ----------
+if (API.indexOf('YOUR-SUBDOMAIN') > -1) { show('pinScreen'); say('pinMsg', 'App not set up yet: the Worker address is missing.', 'bad'); }
+else if (pin) { show('formScreen'); $('who').textContent = '…'; login(); }
+else show('pinScreen');
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
+</script>
+</body>
+</html>

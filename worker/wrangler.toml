@@ -1,0 +1,16 @@
+# Only needed if you deploy with the Wrangler CLI instead of the
+# Cloudflare dashboard. Secrets are NOT kept here: set them with
+#   npx wrangler secret put XERO_CLIENT_ID   (and the others)
+name = "garcon-receipts"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+ALLOWED_ORIGIN = "https://garcongroup.github.io"
+
+[[kv_namespaces]]
+binding = "RECEIPTS_KV"
+id = "PASTE_YOUR_KV_NAMESPACE_ID_HERE"
+
+[triggers]
+crons = ["17 18 * * *"]  # daily token refresh (18:17 UTC)
