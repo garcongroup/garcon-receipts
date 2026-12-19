@@ -77,6 +77,13 @@ input[type=search]{-webkit-appearance:none;appearance:none}
     <img id="preview" class="hide" alt="Receipt preview">
     <p id="size" class="hint"></p>
 
+    <label id="reimLabel">Reimbursement?</label>
+    <div class="row" role="radiogroup" aria-labelledby="reimLabel">
+      <button class="btn alt yn" type="button" id="reimYes" role="radio" aria-checked="false">Yes</button>
+      <button class="btn alt yn" type="button" id="reimNo" role="radio" aria-checked="false">No</button>
+    </div>
+    <p class="hint">Yes = you paid with your own money and need it paid back.</p>
+
     <label id="relLabel">Job related purchase?</label>
     <div class="row" role="radiogroup" aria-labelledby="relLabel">
       <button class="btn alt yn" type="button" id="relYes" role="radio" aria-checked="false">Yes</button>
@@ -272,22 +279,32 @@ function setRelated(v) {
 }
 $('relYes').onclick = function () { setRelated('yes'); };
 $('relNo').onclick = function () { setRelated('no'); };
-function ready() { $('send').disabled = !(photo && (related === 'no' || (related === 'yes' && $('job').value))); }
+var reimburse = '';   // 'yes' | 'no' – asked fresh for every receipt
+function setReimburse(v) {
+  reimburse = v; submissionId = photo ? uuid() : null;
+  $('reimYes').setAttribute('aria-checked', v === 'yes'); $('reimNo').setAttribute('aria-checked', v === 'no');
+  ready();
+}
+$('reimYes').onclick = function () { setReimburse('yes'); };
+$('reimNo').onclick = function () { setReimburse('no'); };
+function ready() { $('send').disabled = !(photo && reimburse && (related === 'no' || (related === 'yes' && $('job').value))); }
 
 $('send').onclick = function () {
   if (!photo) return say('msg', 'Take or upload a photo first.', 'bad');
+  if (!reimburse) return say('msg', 'Is it a reimbursement? Tap Yes or No.', 'bad');
   if (!related) return say('msg', 'Is it a job purchase? Tap Yes or No.', 'bad');
   if (related === 'yes' && !$('job').value) return say('msg', 'Pick a job from the list first.', 'bad');
   var fd = new FormData();
   fd.append('photo', photo, 'receipt.jpg');
+  fd.append('reimburse', reimburse);
   fd.append('jobRelated', related);
   fd.append('job', related === 'yes' ? $('job').value : '');
   fd.append('name', myName);
   fd.append('submissionId', submissionId);
   $('send').disabled = true; say('msg', 'Sending…', 'busy');
   api('/receipt', {method: 'POST', body: fd}).then(function (d) {
-    say('msg', 'Sent ✓  (' + d.job + ')', 'ok');
-    photo = null; submissionId = null; setRelated(''); $('upBtn').textContent = '📷 Add receipt photo'; $('preview').classList.add('hide'); $('size').textContent = '';
+    say('msg', 'Sent ✓  (' + d.job + (d.reimburse === 'yes' ? ', reimbursement' : '') + ')', 'ok');
+    photo = null; submissionId = null; setRelated(''); setReimburse(''); $('upBtn').textContent = '📷 Add receipt photo'; $('preview').classList.add('hide'); $('size').textContent = '';
     if (navigator.vibrate) navigator.vibrate(80);
   }).catch(function (e) {
     if (e.status === 401) { localStorage.removeItem('receiptCode'); pin = ''; $('pin').value = ''; $('name').value = myName; show('pinScreen'); say('pinMsg', 'The crew code has changed. Ask the office for the new one.', 'bad'); return; }

@@ -7,7 +7,7 @@
  *   GET  /status?key=ADMIN_KEY   shows whether Xero is connected
  *   GET  /jobs                   (X-Crew-Code header) -> { jobs: [...] }
  *   POST /receipt                (X-Crew-Code header, multipart form with
- *                                 photo, jobRelated (yes|no), job, name,
+ *                                 photo, reimburse (yes|no), jobRelated (yes|no), job, name,
  *                                 submissionId) -> { ok, bill }
  *
  * Bindings (set in Cloudflare):
@@ -275,6 +275,8 @@ async function receipt(request, env) {
   }
   const worker = cleanName(form.get("name"));
   const photo = form.get("photo");
+  const reimburse = String(form.get("reimburse") || "").toLowerCase();
+  if (reimburse !== "yes" && reimburse !== "no") throw new HttpError(400, "Say whether it's a reimbursement (yes or no).");
   const jobRelated = String(form.get("jobRelated") || "yes").toLowerCase();
   if (jobRelated !== "yes" && jobRelated !== "no") throw new HttpError(400, "Say whether it's a job purchase (yes or no).");
   const job = jobRelated === "yes" ? String(form.get("job") || "").trim() : "";
@@ -296,14 +298,18 @@ async function receipt(request, env) {
   }
 
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Sydney" }).format(new Date()); // YYYY-MM-DD
-  const description = `${note || "Receipt"}${jobRelated === "no" ? " (not job related)" : ""} — submitted by ${worker}`;
+  const description =
+    `${note || "Receipt"}${jobRelated === "no" ? " (not job related)" : ""}` +
+    `${reimburse === "yes" ? " — REIMBURSE: paid by" : " — submitted by"} ${worker}`;
 
   const bill = {
     Type: "ACCPAY",
     Status: "DRAFT", // never anything else
-    Contact: { Name: env.CONTACT_NAME || "Receipts – to check" },
+    // Reimbursement: the worker is the contact, so the bill is what we owe them.
+    // Xero uses an existing contact with exactly this name, or creates one.
+    Contact: { Name: reimburse === "yes" ? worker : env.CONTACT_NAME || "Receipts – to check" },
     Date: today,
-    Reference: `Receipt app – ${worker}`.slice(0, 255),
+    Reference: `${reimburse === "yes" ? "Reimbursement" : "Receipt app"} – ${worker}`.slice(0, 255),
     LineAmountTypes: "Inclusive",
     LineItems: [
       {
@@ -341,7 +347,7 @@ async function receipt(request, env) {
     );
   }
 
-  return { ok: true, bill: inv.InvoiceNumber || inv.InvoiceID, worker, job: job || "Not job related" };
+  return { ok: true, bill: inv.InvoiceNumber || inv.InvoiceID, worker, job: job || "Not job related", reimburse };
 }
 
 /* ------------------------------------------------------------------ */

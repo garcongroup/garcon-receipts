@@ -10,6 +10,9 @@ Here's how the app works:
   with $0, one line ("Receipt — submitted by Name") and the photo attached. If the worker
   says it's a job purchase, the Job Ref is set; if not (e.g. fuel), the line says
   "(not job related)" and no Job Ref is set.
+  If the worker says it's a **reimbursement** (they paid with their own money), the bill's
+  contact is the worker's name instead, so it shows what you owe them. Xero uses an
+  existing contact with exactly that name, or creates a new one.
   The office types in the amount and account, then approves it in Xero as usual.
   The Worker can only read tracking categories, create draft bills and attach files.
   It can't approve, pay, edit or delete anything.
