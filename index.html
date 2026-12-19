@@ -24,8 +24,9 @@ header h1{margin:0;font-size:19px;flex:1}
 header button{background:none;border:1px solid rgba(255,255,255,.4);color:#fff;border-radius:6px;padding:6px 10px;font-size:14px}
 main{max-width:520px;margin:0 auto;padding:16px 16px calc(24px + env(safe-area-inset-bottom))}
 label{display:block;font-weight:700;margin:18px 0 6px}
-input[type=password],input[type=text],input[type=tel],select,textarea{width:100%;font:inherit;font-size:18px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--fg)}
+input[type=password],input[type=text],input[type=search],input[type=tel],select,textarea{width:100%;font:inherit;font-size:18px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--fg)}
 textarea{min-height:70px;resize:vertical}
+input[type=search]{-webkit-appearance:none;appearance:none}
 .btn{display:block;width:100%;font:inherit;font-size:19px;font-weight:700;padding:16px;border:0;border-radius:10px;background:var(--teal);color:#fff;margin-top:14px;text-align:center;cursor:pointer}
 .btn.alt{background:var(--panel);color:var(--fg);border:2px solid var(--teal)}
 .btn:disabled{opacity:.5}
@@ -38,6 +39,12 @@ textarea{min-height:70px;resize:vertical}
 .msg.bad{background:color-mix(in srgb,var(--bad) 12%,transparent);color:var(--bad);border:2px solid var(--bad)}
 .msg.busy{color:var(--mute);border:1px dashed var(--line)}
 .who{color:var(--mute);font-size:15px;margin:0}
+.jobs{border:1px solid var(--line);border-radius:8px;background:var(--panel);margin-top:6px;max-height:320px;overflow-y:auto}
+.jobs button{display:block;width:100%;text-align:left;font:inherit;font-size:17px;padding:13px 12px;border:0;border-bottom:1px solid var(--line);background:none;color:var(--fg)}
+.jobs button:last-child{border-bottom:0}
+.jobs button mark{background:color-mix(in srgb,var(--teal) 25%,transparent);color:inherit;border-radius:2px}
+.jobs .none{padding:13px 12px;color:var(--mute)}
+#jobSearch.picked{border:2px solid var(--teal);font-weight:700}
 </style>
 </head>
 <body>
@@ -69,8 +76,11 @@ textarea{min-height:70px;resize:vertical}
     <img id="preview" class="hide" alt="Receipt preview">
     <p id="size" class="hint"></p>
 
-    <label for="job">What job is it for?</label>
-    <select id="job"><option value="">Loading jobs…</option></select>
+    <label for="jobSearch">What job is it for?</label>
+    <input id="jobSearch" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Loading jobs…" role="combobox" aria-controls="jobList" aria-expanded="false">
+    <input id="job" type="hidden" value="">
+    <div id="jobList" class="jobs hide" role="listbox"></div>
+    <p id="jobPicked" class="hint"></p>
 
     <button id="send" class="btn" type="button" disabled>Send</button>
     <div id="msg"></div>
@@ -133,11 +143,63 @@ $('pinBtn').onclick = function () {
 $('pin').onkeydown = $('name').onkeydown = function (e) { if (e.key === 'Enter') $('pinBtn').click(); };
 $('logout').onclick = function () { $('pin').value = pin; $('name').value = myName; say('pinMsg', ''); show('pinScreen'); $('name').focus(); };
 
+// ---------- Job search: type any part of the name or address ----------
+var allJobs = [];
+function words(q) { return q.toLowerCase().replace(/[,.\-\/#]/g, ' ').split(/\s+/).filter(Boolean); }
+function matches(job, ws) { var t = job.toLowerCase(); return ws.every(function (w) { return t.indexOf(w) > -1; }); }
+function esc(t) { return t.replace(/[&<>"]/g, function (c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
+function highlight(job, ws) {
+  var marks = new Array(job.length).fill(false), low = job.toLowerCase();
+  ws.forEach(function (w) { var k = low.indexOf(w); while (k > -1) { for (var n = k; n < k + w.length; n++) marks[n] = true; k = low.indexOf(w, k + 1); } });
+  var out = '', open = false;
+  for (var n = 0; n < job.length; n++) { if (marks[n] !== open) { out += marks[n] ? '<mark>' : '</mark>'; open = marks[n]; } out += esc(job[n]); }
+  return out + (open ? '</mark>' : '');
+}
+function showJobs() {
+  var ws = words($('jobSearch').value), list = $('jobList');
+  var hits = allJobs.filter(function (j) { return matches(j, ws); });
+  list.innerHTML = '';
+  if (!hits.length) list.innerHTML = '<div class="none">No job matches that. Try another word.</div>';
+  hits.slice(0, 50).forEach(function (j) {
+    var b = document.createElement('button'); b.type = 'button'; b.setAttribute('role', 'option');
+    b.innerHTML = highlight(j, ws);
+    b.onmousedown = function (e) { e.preventDefault(); };   // keep focus so the tap registers
+    b.onclick = function () { pickJob(j); };
+    list.appendChild(b);
+  });
+  list.classList.remove('hide'); $('jobSearch').setAttribute('aria-expanded', 'true');
+}
+function hideJobs() { $('jobList').classList.add('hide'); $('jobSearch').setAttribute('aria-expanded', 'false'); }
+function pickJob(j) {
+  $('job').value = j; $('jobSearch').value = j; $('jobSearch').classList.add('picked');
+  localStorage.setItem('receiptJob', j); submissionId = photo ? uuid() : null;
+  hideJobs(); $('jobSearch').blur(); ready();
+}
+function clearJob() { $('job').value = ''; $('jobSearch').classList.remove('picked'); ready(); }
+$('jobSearch').addEventListener('input', function () { clearJob(); showJobs(); });
+$('jobSearch').addEventListener('focus', function () {
+  if ($('job').value) { $('jobSearch').select(); }   // tap again to search for a different job
+  showJobs();
+});
+$('jobSearch').addEventListener('blur', function () {
+  setTimeout(function () {
+    hideJobs();
+    if (!$('job').value) {
+      var hits = allJobs.filter(function (j) { return matches(j, words($('jobSearch').value)); });
+      if (hits.length === 1 && $('jobSearch').value.trim()) pickJob(hits[0]);
+    }
+  }, 150);
+});
+$('jobSearch').addEventListener('keydown', function (e) {
+  if (e.key === 'Enter') { e.preventDefault(); var b = $('jobList').querySelector('button'); if (b) b.click(); }
+});
+
 function fillJobs(jobs) {
+  allJobs = jobs.slice();
+  $('jobSearch').placeholder = 'Type a word from the job or address';
   var last = localStorage.getItem('receiptJob');
-  var sel = $('job'); sel.innerHTML = '<option value="">— Pick a job —</option>';
-  jobs.forEach(function (j) { var o = document.createElement('option'); o.value = o.textContent = j; if (j === last) o.selected = true; sel.appendChild(o); });
-  ready();
+  if ($('job').value && allJobs.indexOf($('job').value) > -1) return ready();
+  if (last && allJobs.indexOf(last) > -1) pickJob(last); else { $('jobSearch').value = ''; clearJob(); }
 }
 
 // ---------- Photo ----------
@@ -191,11 +253,10 @@ function takePhoto(file) {
 
 // ---------- Send ----------
 function ready() { $('send').disabled = !(photo && $('job').value); }
-$('job').onchange = function () { localStorage.setItem('receiptJob', $('job').value); submissionId = photo ? uuid() : null; ready(); };
 
 $('send').onclick = function () {
   if (!photo) return say('msg', 'Take or upload a photo first.', 'bad');
-  if (!$('job').value) return say('msg', 'Pick a job first.', 'bad');
+  if (!$('job').value) return say('msg', 'Pick a job from the list first.', 'bad');
   var fd = new FormData();
   fd.append('photo', photo, 'receipt.jpg');
   fd.append('job', $('job').value);
