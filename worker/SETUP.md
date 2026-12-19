@@ -10,6 +10,11 @@ Here's how the app works:
   with $0, one line ("Receipt — submitted by Name") and the photo attached. If the worker
   says it's a job purchase, the Job Ref is set; if not (e.g. fuel), the line says
   "(not job related)" and no Job Ref is set.
+  **Receipt reading:** the Worker uses Cloudflare's AI to read the supplier, date, total, GST
+  and receipt number off the photo, and fills them into the draft bill. The supplier becomes
+  the bill's contact (an existing Xero contact if one matches, otherwise a new one). If a
+  receipt can't be read, the bill is $0 from *Receipts – to check*, as before. Always check
+  the amounts against the photo before approving.
   If the worker says it's a **reimbursement** (they paid with their own money), the bill's
   contact is the worker's name instead, so it shows what you owe them. Xero uses an
   existing contact with exactly that name, or creates a new one.
@@ -89,10 +94,13 @@ scopes your app's Configuration page shows as allowed. Keep `offline_access` in 
      Phones with the old code are asked for the new one next time they open the app.
    - After 8 wrong codes from one phone or network, that phone or network is locked out
      for 15 minutes.
-4. **Keep-alive timer:** go to **Settings → Trigger events → Add → Cron trigger** and set
+4. **Receipt reading (Workers AI):** go to **Settings → Bindings → Add → Workers AI** and
+   set the variable name to **`AI`**. That's all. Cloudflare's free daily AI allowance is
+   plenty for a crew's receipts. If you skip this, the app still works but bills come in at $0.
+5. **Keep-alive timer:** go to **Settings → Trigger events → Add → Cron trigger** and set
    it to `17 18 * * *` (once a day). This refreshes the Xero login so it doesn't expire
    when nobody sends receipts for a few weeks. Xero drops a login after 60 days unused.
-5. Click **Deploy**, if Cloudflare shows a pending-changes banner.
+6. Click **Deploy**, if Cloudflare shows a pending-changes banner.
 
 ## 4. Connect Xero (one time)
 

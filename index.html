@@ -303,7 +303,8 @@ $('send').onclick = function () {
   fd.append('submissionId', submissionId);
   $('send').disabled = true; say('msg', 'Sending…', 'busy');
   api('/receipt', {method: 'POST', body: fd}).then(function (d) {
-    say('msg', 'Sent ✓  (' + d.job + (d.reimburse === 'yes' ? ', reimbursement' : '') + ')', 'ok');
+    var bits = [d.supplier, d.total != null ? '$' + Number(d.total).toFixed(2) : '', d.job, d.reimburse === 'yes' ? 'reimbursement' : ''].filter(Boolean);
+    say('msg', 'Sent ✓  (' + bits.join(', ') + ')', 'ok');
     photo = null; submissionId = null; setRelated(''); setReimburse(''); $('upBtn').textContent = '📷 Add receipt photo'; $('preview').classList.add('hide'); $('size').textContent = '';
     if (navigator.vibrate) navigator.vibrate(80);
   }).catch(function (e) {
